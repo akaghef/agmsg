@@ -12,6 +12,11 @@ export SKILL_DIR
 export AGMSG_SYNC_STORAGE_DIR="$(agmsg_storage_dir)"
 export AGMSG_SYNC_TRUST_DIR="${AGMSG_SYNC_TRUST_DIR:-${AGMSG_SYNC_CONNECTION_DIR:-$SKILL_DIR}/run/remote-trust}"
 export AGMSG_SYNC_DRIVER="$SCRIPT_DIR/internal/storage-sync-driver.sh"
+# Git Bash remains a compatible entry point on Windows. Its Node engine
+# shares the native driver's lock with the scheduled task.
+if [ "${OS:-}" = Windows_NT ]; then
+  export AGMSG_SYNC_NATIVE="${AGMSG_SYNC_NATIVE:-1}"
+fi
 NODE_BIN="$(agmsg_resolve_node)"
 export AGMSG_SYNC_NODE_BIN="$NODE_BIN"
 export AGMSG_SYNC_CIPHER_HELPER="$SCRIPT_DIR/internal/sync-cipher.mjs"

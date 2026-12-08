@@ -1759,6 +1759,12 @@ function bindingNote(binding) {
   return " and its binding";
 }
 
+function useNativeDrivers() {
+  return process.env.AGMSG_SYNC_NATIVE === "1" ||
+    (process.platform === "win32" && process.env.AGMSG_SYNC_NATIVE !== "0" &&
+      !process.env.AGMSG_SYNC_DRIVER);
+}
+
 // Hands the driver its input as a FILE rather than down a pipe.
 //
 // The driver takes that team's registry lock as its first act and holds it for
@@ -2001,6 +2007,12 @@ function runDriver({ args, label, operation, parse, input, rosterFile, team, bin
 }
 
 export async function driver(operation, config, input, extra = []) {
+  if (useNativeDrivers()) {
+    const { storageFor } = await import("./native-storage.mjs");
+    const root = process.env.AGMSG_SYNC_CONNECTION_DIR ?? process.env.SKILL_DIR;
+    return storageFor(config.local_team, root, process.env.AGMSG_SYNC_STORAGE_DIR)
+      .sync(operation, config, input, extra);
+  }
   const script = process.env.AGMSG_SYNC_DRIVER;
   if (!script) throw new Error("AGMSG_SYNC_DRIVER is not set");
   return runDriver({
@@ -2031,6 +2043,11 @@ function rosterFileFor(team) {
 }
 
 export async function rosterDriver(operation, config, input, extra = []) {
+  if (useNativeDrivers()) {
+    const { nativeRoster } = await import("./native-sync.mjs");
+    return nativeRoster(operation, rosterFileFor(config.local_team) ?? teamConfigPath(config.local_team),
+      config, input, extra[0]);
+  }
   const script = process.env.AGMSG_SYNC_ROSTER_DRIVER ??
     join(dirname(fileURLToPath(import.meta.url)), "roster-sync-driver.sh");
   return runDriver({
@@ -3186,7 +3203,7 @@ export async function runLoop(config, options, dependencies = {}) {
   // An explicit --limit is a ceiling for BOTH push and pull (request size /
   // memory / slow-link timeout); only the default lets the loop go large.
   const ceiling = options.limit !== undefined ? Math.min(1000, options.limit) : null;
-  const steadyIntervalMs = (options.interval ?? 5) * 1000;
+  const steadyIntervalMs = (options.interval ?? 1) * 1000;
   const STEADY_PUSH_LIMIT = 100;
   const LARGE_LIMIT = 1000;
   const BASE_BACKOFF_MS = 1000;
@@ -3875,6 +3892,15 @@ async function main() {
   // the old address, and loadConfig refuses exactly that mismatch.
   if (command === "set-endpoint") { await setEndpoint(args); return; }
   const team = requireName(args.team, "team");
+  let release;
+  if (useNativeDrivers()) {
+    const { initializeNativeSync, claimNativeEngine } = await import("./native-sync.mjs");
+    initializeNativeSync(team, command);
+    if (command === "run") {
+      release = claimNativeEngine(team);
+      if (!release) return;
+    }
+  }
   const limit = Number(args.limit ?? 100);
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error("limit must be 1..1000");
   const config = await loadConfig(team);
@@ -3897,12 +3923,16 @@ async function main() {
     await cycle(config, { pushLimit: explicitCeiling ?? 100, pullLimit: explicitCeiling ?? 1000 });
     return;
   }
-  const interval = Number(args.interval ?? 5);
+  const interval = Number(args.interval ?? process.env.AGMSG_SYNC_INTERVAL ?? 1);
   if (!Number.isFinite(interval) || interval < 0.2) throw new Error("interval must be at least 0.2 seconds");
-  await runLoop(config, {
-    limit: args.limit !== undefined ? limit : undefined,
-    interval: args.interval !== undefined ? interval : undefined,
-  });
+  try {
+    await runLoop(config, {
+      limit: args.limit !== undefined ? limit : undefined,
+      interval,
+    });
+  } finally {
+    release?.();
+  }
 }
 
 // realpath on both sides: on macOS a temp dir is /var/... symlinked to

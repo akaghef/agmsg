@@ -1700,6 +1700,16 @@ EOF
 # pidfile lifecycle in two places (here and watch.sh); factoring it into a shared
 # lib is intentionally deferred, not overlooked.
 _remote_sync_engine_pidfile() { printf '%s' "$CONNECTION_ROOT/run/remote-sync.$1.pid"; }
+
+_remote_sync_engine_winpid() {
+  [ "${OS:-}" = Windows_NT ] || return 1
+  local team="$1" pid command
+  pid="$(cat "$CONNECTION_ROOT/run/remote-sync.$team.win.pid" 2>/dev/null)" || return 1
+  [[ "$pid" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+  command="$(_compat_cim_cmdline "$pid")" || return 1
+  agmsg_cmdline_names_path "$command" "$SCRIPT_DIR/internal/remote-sync.mjs" || return 1
+  case "$command" in *" run --team $team") printf '%s\n' "$pid" ;; *) return 1 ;; esac
+}
 # Written by the engine after a cycle completes (#756). Derived here the same way
 # the pidfile is, because it has the same lifetime and the same owner.
 _remote_sync_engine_cycle_stamp() { printf '%s' "$CONNECTION_ROOT/run/remote-sync.$1.cycles.json"; }
@@ -1954,7 +1964,11 @@ _remote_sync_engine_start_locked() {
   # signalling that process.
   IFS=$'\t' read -r old_state old_pid < <(_remote_sync_engine_status "$team")
   if [ "$old_state" = "running" ]; then
-    kill "$old_pid" 2>/dev/null || true
+    if [ "$(_remote_sync_engine_winpid "$team" || true)" = "$old_pid" ]; then
+      _remote_sync_engine_reap_owned "$team" "$old_pid" || return 1
+    else
+      kill "$old_pid" 2>/dev/null || true
+    fi
   fi
   # The cycle record belongs to the engine that made it, and this is where a new
   # one begins. Clearing it on STOP is not enough: an engine that crashes, is
@@ -2018,7 +2032,7 @@ _remote_sync_engine_start_locked() {
 _remote_sync_engine_stop() {
   local team="$1" pidfile pid state
   pidfile="$(_remote_sync_engine_pidfile "$team")"
-  [ -f "$pidfile" ] || return 0
+  [ -f "$pidfile" ] || [ -f "$CONNECTION_ROOT/run/remote-sync.$team.win.pid" ] || return 0
   IFS=$'\t' read -r state pid < <(_remote_sync_engine_status "$team")
   if [ "$state" = "running" ]; then
     if ! _remote_sync_engine_reap_owned "$team" "$pid"; then
@@ -2046,6 +2060,10 @@ _remote_sync_engine_stop() {
 # kill -0, so running requires the exact engine script/team suffix in argv.
 _remote_sync_engine_status() {
   local team="$1" pidfile pid command expected
+  if pid="$(_remote_sync_engine_winpid "$team")"; then
+    printf 'running\t%s\n' "$pid"
+    return
+  fi
   pidfile="$(_remote_sync_engine_pidfile "$team")"
   if [ ! -f "$pidfile" ]; then
     printf 'stopped\t\n'
@@ -2076,6 +2094,11 @@ _remote_sync_engine_status() {
 
 _remote_sync_engine_reap_owned() {
   local team="$1" owned_pid="$2" state pid signal attempts
+  if [ "$(_remote_sync_engine_winpid "$team" || true)" = "$owned_pid" ]; then
+    MSYS2_ARG_CONV_EXCL='*' taskkill /F /PID "$owned_pid" >/dev/null 2>&1 || return 1
+    [ "$(_remote_sync_engine_winpid "$team" || true)" != "$owned_pid" ]
+    return
+  fi
   for signal in TERM KILL; do
     IFS=$'\t' read -r state pid < <(_remote_sync_engine_status "$team")
     if ! _agmsg_pid_alive_local "$owned_pid"; then return 0; fi

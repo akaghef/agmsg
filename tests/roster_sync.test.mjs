@@ -4,9 +4,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { openEnvelope } from "../scripts/internal/sync-cipher.mjs";
 
-const driver = new URL("../scripts/internal/roster-sync-driver.sh", import.meta.url).pathname;
+const shellPath = (path) => process.platform === "win32" ? path.replaceAll("\\", "/") : path;
+const driver = shellPath(fileURLToPath(new URL("../scripts/internal/roster-sync-driver.sh", import.meta.url)));
 const serverId = "018f3f7e-0000-7000-8000-000000000001";
 const teamId = "018f3f7e-0000-7000-8000-000000000002";
 const memberA = "018f3f7e-0000-7000-8000-000000000010";
@@ -20,7 +22,7 @@ function call(operation, config, input, extra = []) {
   ], {
     input: input.map((record) => `${JSON.stringify(record)}\n`).join(""),
     encoding: "utf8",
-    env: { ...process.env, AGMSG_SYNC_LOCAL_ROSTER_FILE: config },
+    env: { ...process.env, AGMSG_SYNC_LOCAL_ROSTER_FILE: shellPath(config) },
   });
   return output.split(/\r?\n/u).filter(Boolean).map((line) => JSON.parse(line));
 }

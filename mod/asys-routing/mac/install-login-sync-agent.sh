@@ -26,11 +26,13 @@ plist="$HOME/Library/LaunchAgents/$label.plist"
 mkdir -p "$skill/run" "$HOME/Library/LaunchAgents"
 
 starts=""
+native="${AGMSG_SYNC_NATIVE:-0}"
+case "$native" in 0|1) ;; *) echo "AGMSG_SYNC_NATIVE must be 0 or 1" >&2; exit 1 ;; esac
 for team in "${teams[@]}"; do
   case "$team" in *[!A-Za-z0-9._-]*|"") echo "invalid team name: $team" >&2; exit 1 ;; esac
   starts+="bash '$remote' sync start '$team'; "
 done
-script="{ date; $starts} >> '$log' 2>&1 < /dev/null"
+script="{ export AGMSG_SYNC_INTERVAL=1 AGMSG_SYNC_NATIVE=$native; date; $starts} >> '$log' 2>&1 < /dev/null"
 
 xml_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 cat > "$plist.tmp" <<EOF

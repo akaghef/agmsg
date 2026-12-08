@@ -1,6 +1,7 @@
 #!/usr/bin/env node
+import { pathToFileURL } from "node:url";
 
-import { closeSync, fstatSync, fsyncSync, ftruncateSync, openSync, readFileSync,
+import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, openSync, readFileSync, realpathSync,
   writeSync } from "node:fs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import process from "node:process";
@@ -39,7 +40,7 @@ function sameBinding(record, target) {
     record.binding.protocol_version === target.protocol_version;
 }
 
-function readRecords(path) {
+export function readRecords(path) {
   const bytes = readFileSync(path);
   const records = [];
   let start = 0;
@@ -63,7 +64,7 @@ function readRecords(path) {
   return records;
 }
 
-function appendRecord(path, value) {
+export function appendRecord(path, value) {
   const bytes = Buffer.from(`${JSON.stringify(value)}\n`, "utf8");
   const fd = openSync(path, "a+", 0o600);
   const oldSize = fstatSync(fd).size;
@@ -320,7 +321,7 @@ function validatePrepare(records) {
   return input;
 }
 
-function prepare(path, target, limit, inputText) {
+function prepare(path, target, limit, inputText, emit) {
   const input = validatePrepare(parseStrictJsonl(inputText));
   let records = readRecords(path);
   const generationWasMissing = storedGeneration(records) === null;
@@ -379,16 +380,16 @@ function prepare(path, target, limit, inputText) {
       driver_generation: generation, reservations: newReservations, conflicts: newConflicts,
       committed_at: new Date().toISOString() });
   }
-  process.stdout.write(`${JSON.stringify({ type: "sync_state", driver_generation: generation,
-    transport_cursor: state.transportCursor })}\n`);
+  emit({ type: "sync_state", driver_generation: generation,
+    transport_cursor: state.transportCursor });
   for (const reservation of pending) {
-    process.stdout.write(`${JSON.stringify({ type: "sync_push_candidate",
+    emit({ type: "sync_push_candidate",
       local_position: reservation.local_position, local_id: reservation.local_id,
-      id: reservation.id, envelope: reservation.envelope })}\n`);
+      id: reservation.id, envelope: reservation.envelope });
   }
 }
 
-function reconcile(path, target, inputText) {
+function reconcile(path, target, inputText, emit) {
   const acks = parseStrictJsonl(inputText);
   if (acks.length < 1 || acks.length > 1000) fail("reconcile requires 1..1000 acknowledgements");
   const seenPositions = new Set();
@@ -447,8 +448,8 @@ function reconcile(path, target, inputText) {
     type: "sync_reconcile_commit", binding: target, driver_generation: generation,
     acks: accepted, conflicts, push_cursor: pushCursor(messages, state),
     committed_at: new Date().toISOString() });
-  process.stdout.write(`${JSON.stringify({ type: "sync_reconcile_result",
-    push_cursor: pushCursor(messages, state) })}\n`);
+  emit({ type: "sync_reconcile_result",
+    push_cursor: pushCursor(messages, state) });
 }
 
 function validatePull(records) {
@@ -482,7 +483,7 @@ function validatePull(records) {
   return { messages, cursor: cursor.next_after };
 }
 
-function apply(path, target, inputText) {
+function apply(path, target, inputText, emit) {
   const input = validatePull(parseStrictJsonl(inputText));
   const records = readRecords(path);
   const generation = currentGeneration(records);
@@ -553,11 +554,11 @@ function apply(path, target, inputText) {
     transport_cursor: input.cursor, committed_at: new Date().toISOString() });
   const corruptCount = [...state.quarantineByWire.values()]
     .filter((message) => message.status === "corrupt_state").length;
-  process.stdout.write(`${JSON.stringify({ type: "sync_apply_result",
-    transport_cursor: input.cursor, corrupt_count: corruptCount })}\n`);
+  emit({ type: "sync_apply_result",
+    transport_cursor: input.cursor, corrupt_count: corruptCount });
   for (const message of committed) {
-    process.stdout.write(`${JSON.stringify({ type: "sync_apply_outcome", id: message.id,
-      server_seq: message.server_seq, status: message.status })}\n`);
+    emit({ type: "sync_apply_outcome", id: message.id,
+      server_seq: message.server_seq, status: message.status });
   }
 }
 
@@ -581,7 +582,7 @@ function afterReprocessToken(message, after) {
   return sequenceOrder > 0n || (sequenceOrder === 0n && message.id > after.id);
 }
 
-function reprocess(path, target, limit, afterText) {
+function reprocess(path, target, limit, afterText, emit) {
   const after = parseReprocessToken(afterText);
   let records = readRecords(path);
   let generation = storedGeneration(records);
@@ -593,8 +594,8 @@ function reprocess(path, target, limit, afterText) {
     records = readRecords(path);
   }
   const state = fold(records, target);
-  process.stdout.write(`${JSON.stringify({ type: "sync_state", driver_generation: generation,
-    transport_cursor: state.transportCursor })}\n`);
+  emit({ type: "sync_state", driver_generation: generation,
+    transport_cursor: state.transportCursor });
   const eligible = [...state.quarantineByWire.values()]
     .filter((message) => ["unsupported_cipher", "pending_key", "authentication_failed",
       "malformed", "policy_violation"].includes(message.status))
@@ -603,15 +604,15 @@ function reprocess(path, target, limit, afterText) {
     .filter((message) => afterReprocessToken(message, after));
   const candidates = eligible.slice(0, limit);
   for (const message of candidates) {
-    process.stdout.write(`${JSON.stringify({ type: "sync_reprocess_candidate",
+    emit({ type: "sync_reprocess_candidate",
       server_seq: message.server_seq, id: message.id,
       server_received_at: message.server_received_at, envelope: message.envelope,
-      prior_status: message.status })}\n`);
+      prior_status: message.status });
   }
   const hasMore = eligible.length > limit;
-  process.stdout.write(`${JSON.stringify({ type: "sync_reprocess_page",
+  emit({ type: "sync_reprocess_page",
     next_after: hasMore ? reprocessToken(candidates.at(-1)) : null,
-    has_more: hasMore })}\n`);
+    has_more: hasMore });
 }
 
 async function stdin() {
@@ -620,9 +621,9 @@ async function stdin() {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-async function main() {
-  const [operation, path, localTeam, server, remote, protocolText, extra, pageAfter] =
-    process.argv.slice(2);
+export function syncJsonl(operation, path, localTeam, server, remote, protocolText, extra, pageAfter, input) {
+  const records = [];
+  const emit = (record) => records.push(record);
   if (operation === "rotate-generation") {
     readRecords(path);
     appendRecord(path, { type: "sync_generation", generation: randomUUID(),
@@ -633,27 +634,39 @@ async function main() {
     return;
   }
   const target = binding(localTeam, server, remote, Number(protocolText));
-  const input = await stdin();
   if (operation === "prepare") {
     const limit = Number(extra);
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000) fail("prepare limit is invalid");
-    prepare(path, target, limit, input);
+    prepare(path, target, limit, input, emit);
   } else if (operation === "reconcile") {
-    reconcile(path, target, input);
+    reconcile(path, target, input, emit);
   } else if (operation === "apply") {
-    apply(path, target, input);
+    apply(path, target, input, emit);
   } else if (operation === "reprocess") {
     const limit = Number(extra);
     if (input.trim() !== "" || !Number.isInteger(limit) || limit < 1 || limit > 1000) {
       fail("reprocess input or limit is invalid");
     }
-    reprocess(path, target, limit, pageAfter);
+    reprocess(path, target, limit, pageAfter, emit);
   } else {
     fail("unknown JSONL sync operation", 2);
   }
+  return records;
 }
 
-main().catch((error) => {
-  process.stderr.write(`${error.message}\n`);
-  process.exitCode = error.exitCode ?? 13;
-});
+async function main() {
+  const [operation, path, localTeam, server, remote, protocolText, extra, pageAfter] =
+    process.argv.slice(2);
+  const input = operation === "rotate-generation" ? "" : await stdin();
+  for (const record of syncJsonl(operation, path, localTeam, server, remote, protocolText, extra, pageAfter, input) ?? []) {
+    process.stdout.write(`${JSON.stringify(record)}\n`);
+  }
+}
+
+if (process.argv[1] && existsSync(process.argv[1]) &&
+    pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
+  main().catch((error) => {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = error.exitCode ?? 13;
+  });
+}

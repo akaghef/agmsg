@@ -3026,8 +3026,8 @@ test("runLoop: push saturation drives catch-up (no wait), a drained cycle return
     isRetryableCall: (error) => error.retryable === true,
     eventCall: async () => {},
   }), /stop/);
-  // Only the drained (non-saturated) cycle waits, and it waits the 5s steady interval.
-  assert.deepEqual(sleeps, [5000]);
+  // Only the drained (non-saturated) cycle waits, at the 1s steady interval.
+  assert.deepEqual(sleeps, [1000]);
   // First cycle starts steady (100); saturation lifts push to 1000; a drained cycle drops back to 100.
   assert.equal(limitsSeen[0].pushLimit, 100);
   assert.equal(limitsSeen[1].pushLimit, 1000);

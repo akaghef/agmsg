@@ -5,7 +5,7 @@ description: Cross-agent messaging via SQLite. Send messages between Claude Code
 
 Agent messaging command. **IMPORTANT: Always use the provided scripts. NEVER directly read or edit config files, DB, or team data. There is NO register.sh — use join.sh to join a team.**
 
-**Shell requirement:** All agmsg scripts are Bash scripts. Always execute them via `bash`, never via PowerShell or cmd directly. If your default shell is not Bash (e.g. PowerShell on Windows), wrap every command with `bash -lc '...'`. Example: `bash -lc '~/.agents/skills/agmsg/scripts/send.sh myteam alice bob "hello"'`. Always single-quote the `bash -lc` payload; NEVER use a double-quoted wrapper with escaped inner quotes (e.g. `bash -lc "... \"$PWD\" ..."`) — PowerShell parses `\"` as a literal backslash that terminates the string, silently corrupting the command and dropping everything after it. Do NOT construct DB paths manually — the scripts handle path resolution internally. If you need to redirect storage, use `AGMSG_STORAGE_PATH` (the supported override).
+**Shell requirement:** Run `.sh` commands via `bash`. Windows also has the native Node.js send and inbox entry point below. If your default shell is not Bash (e.g. PowerShell on Windows), wrap Bash commands with `bash -lc '...'`. Example: `bash -lc '~/.agents/skills/agmsg/scripts/send.sh myteam alice bob "hello"'`. Always single-quote the `bash -lc` payload; NEVER use a double-quoted wrapper with escaped inner quotes (e.g. `bash -lc "... \"$PWD\" ..."`) — PowerShell parses `\"` as a literal backslash that terminates the string, silently corrupting the command and dropping everything after it. Do NOT construct DB paths manually — the scripts handle path resolution internally. If you need to redirect storage, use `AGMSG_STORAGE_PATH` (the supported override).
 
 ## DP Router
 
@@ -99,6 +99,19 @@ Four possible outputs:
 ## Execute
 
 **Only use scripts in `~/.agents/skills/agmsg/scripts/` — do not read or modify files under `teams/` or `db/` directly.**
+
+**Windows send and inbox:** use the native Node.js entry point from PowerShell.
+It accepts the same team, sender, recipient and body arguments as the Bash
+commands and the same inbox options, including `--peek-json` and `--ack`.
+
+```powershell
+node "$HOME/.agents/skills/agmsg/scripts/agmsg.mjs" send $team $sender $recipient $message
+node "$HOME/.agents/skills/agmsg/scripts/agmsg.mjs" inbox $team $agent --peek-json
+```
+
+The Windows user-level Stop hooks call the same entry point with
+`check-inbox`. Use the Bash commands below for the other operations and on
+macOS.
 
 **If no arguments provided (DEFAULT action — always do this when the command is invoked without arguments):**
 1. **IMMEDIATELY** run inbox check for each TEAM: `~/.agents/skills/agmsg/scripts/inbox.sh $TEAM $AGENT`

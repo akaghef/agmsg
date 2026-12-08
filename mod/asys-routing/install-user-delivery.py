@@ -35,16 +35,12 @@ def filter_hooks(data, matches):
 def install_stop(data, runtime):
     command = f"{STOP_HOOK} {runtime} ."
     entry = {"type": "command", "command": command, "timeout": 60}
+    native = f'node "$HOME/.agents/skills/agmsg/scripts/agmsg.mjs" check-inbox {runtime} .'
     if runtime == "codex":
-        # Windows PowerShell strips double quotes from native command arguments.
-        # Let Bash expand ~ as a single word so paths with spaces still work.
-        bash_command = "exec bash ~/.agents/skills/agmsg/scripts/check-inbox.sh codex ."
-        entry["commandWindows"] = (
-            "$b=$env:GIT_BASH; if (-not $b) { $b=$env:AGMSG_BASH }; "
-            "if (-not $b) { $b='C:\\Program Files\\Git\\bin\\bash.exe' }; "
-            f"& $b -c '{bash_command}'"
-        )
-    filter_hooks(data, lambda event, hook: event == "Stop" and hook.get("command") == command)
+        entry["commandWindows"] = native
+    elif os.name == "nt":
+        entry["command"] = native
+    filter_hooks(data, lambda event, hook: event == "Stop" and hook.get("command") in (command, native))
     data.setdefault("hooks", {}).setdefault("Stop", []).append({"hooks": [entry]})
 
 
