@@ -2409,6 +2409,28 @@ test("a cleanup that cannot remove the staged input says so, and does not fail t
     `no warning named the directory left behind: ${warnings.map((w) => w.message)}`);
 });
 
+test("roster lock contention backs off while other roster failures remain fatal", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "agmsg-roster-lock-contention-"));
+  const mock = join(root, "roster.sh");
+  const previous = process.env.AGMSG_SYNC_ROSTER_DRIVER;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.AGMSG_SYNC_ROSTER_DRIVER;
+    else process.env.AGMSG_SYNC_ROSTER_DRIVER = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  process.env.AGMSG_SYNC_ROSTER_DRIVER = mock;
+  await writeFile(mock, `
+if [ "$1" = apply ]; then
+  echo 'agmsg: timed out acquiring registry lock for /example/team after 12s' >&2
+else
+  echo 'agmsg: cannot create the registry lock in /example/team' >&2
+fi
+exit 1
+`);
+  await assert.rejects(() => rosterDriver("apply", config, []), isRetryable);
+  await assert.rejects(() => rosterDriver("prepare", config, []), (error) => !isRetryable(error));
+});
+
 test("a driver that fails after starting a helper fails the call, and says how",
   { timeout: 30_000 }, async (t) => {
   // The ordinary failure: the driver reads its input, so there is no stream

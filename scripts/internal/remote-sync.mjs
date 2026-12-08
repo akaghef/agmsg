@@ -1973,8 +1973,16 @@ function runDriver({ args, label, operation, parse, input, rosterFile, team, bin
       const diagnostic = stderr.trim() ||
         "driver returned a non-zero exit without diagnostics; inspect that team's storage" +
           bindingNote(bindingPath);
-      fail(new Error(
-        `${label} ${operation} failed${subject} (${describeChildExit(code, signal)}): ${diagnostic}`));
+      const error = new Error(
+        `${label} ${operation} failed${subject} (${describeChildExit(code, signal)}): ${diagnostic}`);
+      // A concurrent enrollment can hold the registry lock longer than the
+      // driver's wait budget. Reuse the engine's backoff without advancing the
+      // cursor past the unapplied roster event.
+      if (holdsRegistryLock && code === 1 && !signal &&
+          /^agmsg: timed out acquiring registry lock for /mu.test(stderr)) {
+        error.retryable = true;
+      }
+      fail(error);
     });
     child.on("close", () => {
       if (failure) { settle(failure, null); return; }
