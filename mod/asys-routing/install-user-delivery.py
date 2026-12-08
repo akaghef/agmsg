@@ -12,7 +12,7 @@ import tempfile
 
 
 STOP_HOOK = 'bash "$HOME/.agents/skills/agmsg/scripts/check-inbox.sh"'
-MAC_AGMSG = re.compile(r"/Users/[^/]+/\.agents/skills/agmsg/scripts/.*\.sh")
+MAC_AGMSG = re.compile(r"""(?:^|[\s'"])/Users/[^/]+/\.agents/skills/agmsg/scripts/.*\.sh""")
 
 
 def filter_hooks(data, matches):
