@@ -39,37 +39,41 @@ DB="$(agmsg_db_path "$TEAM")"
 if [ "$FORCE" -ne 1 ]; then
   TEAM_CONFIG="$SCRIPT_DIR/../teams/$TEAM/config.json"
 
-  _agmsg_roster_check() {
-    local role="$1" name="$2"
-    if [ ! -f "$TEAM_CONFIG" ]; then
-      echo "Error: team '$TEAM' has no registered agents — cannot send as $role '$name' (use --force to bypass)." >&2
-      return 1
-    fi
-    local cfg_sql name_sql found roster
-    cfg_sql=$(agmsg_sql_readfile_path "$TEAM_CONFIG")
-    name_sql=$(printf '%s' "$name" | sed "s/'/''/g")
-    found=$(agmsg_sqlite_mem "
-      WITH raw(json) AS (SELECT CAST(readfile('$cfg_sql') AS TEXT)),
-      cfg(json) AS (SELECT CASE WHEN json_valid(json) THEN json END FROM raw)
-      SELECT value
-      FROM cfg, json_each(json_extract(cfg.json, '\$.agents'))
-      WHERE key = '$name_sql';
-    ")
-    if [ -z "$found" ]; then
-      roster=$(agmsg_sqlite_mem "
-        WITH raw(json) AS (SELECT CAST(readfile('$cfg_sql') AS TEXT)),
-        cfg(json) AS (SELECT CASE WHEN json_valid(json) THEN json END FROM raw)
-        SELECT group_concat(key, ', ')
-        FROM cfg, json_each(json_extract(cfg.json, '\$.agents'));
-      ")
-      echo "Error: $role agent '$name' is not registered in team '$TEAM' (registered: ${roster:-none}). Use --force to bypass." >&2
-      return 1
-    fi
-    return 0
-  }
+  if [ ! -f "$TEAM_CONFIG" ]; then
+    echo "Error: team '$TEAM' has no registered agents — cannot send as from '$FROM' (use --force to bypass)." >&2
+    exit 1
+  fi
 
-  _agmsg_roster_check "from" "$FROM" || exit 1
-  _agmsg_roster_check "to" "$TO" || exit 1
+  # Check both names in one roster snapshot and one SQLite process. Repeating
+  # path conversion, process startup and CRLF filtering is costly on Git Bash.
+  cfg_sql=$(agmsg_sql_readfile_path "$TEAM_CONFIG")
+  from_sql=${FROM//\'/\'\'}
+  to_sql=${TO//\'/\'\'}
+  check=$(agmsg_sqlite_mem "
+    WITH raw(json) AS (SELECT CAST(readfile('$cfg_sql') AS TEXT)),
+    cfg(json) AS (SELECT CASE WHEN json_valid(json) THEN json END FROM raw),
+    roster AS (
+      SELECT key, CAST(value AS TEXT) <> '' AS registered
+      FROM cfg, json_each(json_extract(cfg.json, '\$.agents'))
+    )
+    SELECT CASE
+      WHEN NOT COALESCE(MAX(key = '$from_sql' AND registered), 0) THEN 'from'
+      WHEN NOT COALESCE(MAX(key = '$to_sql' AND registered), 0) THEN 'to'
+      ELSE 'ok'
+    END || ':' || COALESCE(group_concat(key, ', '), 'none')
+    FROM roster;
+  ")
+  role=${check%%:*}
+  case "$role" in
+    from) name=$FROM ;;
+    to) name=$TO ;;
+    ok) ;;
+    *) echo "Error: could not check registered agents in team '$TEAM'." >&2; exit 1 ;;
+  esac
+  if [ "$role" != ok ]; then
+    echo "Error: $role agent '$name' is not registered in team '$TEAM' (registered: ${check#*:}). Use --force to bypass." >&2
+    exit 1
+  fi
 fi
 
 # Write through the storage axis (§2.1 storage_send) — the active driver now owns
