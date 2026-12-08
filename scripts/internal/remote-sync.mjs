@@ -1760,9 +1760,7 @@ function bindingNote(binding) {
 }
 
 function useNativeDrivers() {
-  return process.env.AGMSG_SYNC_NATIVE === "1" ||
-    (process.platform === "win32" && process.env.AGMSG_SYNC_NATIVE !== "0" &&
-      !process.env.AGMSG_SYNC_DRIVER);
+  return process.env.AGMSG_SYNC_NATIVE === "1";
 }
 
 // Hands the driver its input as a FILE rather than down a pipe.
@@ -2043,7 +2041,7 @@ function rosterFileFor(team) {
 }
 
 export async function rosterDriver(operation, config, input, extra = []) {
-  if (useNativeDrivers()) {
+  if (useNativeDrivers() && !process.env.AGMSG_SYNC_ROSTER_DRIVER) {
     const { nativeRoster } = await import("./native-sync.mjs");
     return nativeRoster(operation, rosterFileFor(config.local_team) ?? teamConfigPath(config.local_team),
       config, input, extra[0]);
@@ -3875,6 +3873,12 @@ export async function setEndpoint(args) {
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
   const args = options(rest);
+  // Direct Windows launches are native. Imported driver calls still honor
+  // the caller's explicit driver configuration on every platform.
+  if (process.platform === "win32" && process.env.AGMSG_SYNC_NATIVE === undefined &&
+      !process.env.AGMSG_SYNC_DRIVER) {
+    process.env.AGMSG_SYNC_NATIVE = "1";
+  }
   if (!["configure", "export-age-snapshot", "verify-age-snapshot", "export-age-handoff",
         "verify-age-handoff", "once", "run", "reprocess", "resync",
         "unblock-read", "pull-bootstrap", "resolve-team", "set-endpoint"].includes(command)) {
