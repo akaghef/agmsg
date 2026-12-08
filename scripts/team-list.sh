@@ -170,6 +170,12 @@ trap 'rm -f "$work_file"' EXIT INT TERM
 
 truncated=0
 if [ -d "$TEAMS_DIR" ]; then
+  # Git Bash converts command arguments for native Python, but never the
+  # paths written inside this input file.
+  python_teams_dir="$TEAMS_DIR"
+  if command -v cygpath >/dev/null 2>&1; then
+    python_teams_dir="$(cygpath -m "$TEAMS_DIR")"
+  fi
   count=0
   for d in "$TEAMS_DIR"/*/; do
     [ -d "$d" ] || continue
@@ -182,7 +188,7 @@ if [ -d "$TEAMS_DIR" ]; then
       break
     fi
     name="$(basename "$d")"
-    printf '%s\t%s\n' "$name" "$cfg" >> "$work_file"
+    printf '%s\t%s/%s/config.json\n' "$name" "$python_teams_dir" "$name" >> "$work_file"
   done
 fi
 
