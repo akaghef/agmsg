@@ -16,12 +16,16 @@ checkout. Installation reuses the upstream `install.sh --update` followed by
 the existing A-sys routing installer. The entry point backs up code and records
 the source commit. The upstream updater preserves DB/team contents; it may
 correct old team-config permissions, using its existing migration behavior.
-The routing installer merges its existing hooks and seeds its existing watcher.
-The watcher (launchd, every 30 s) also rewrites the device heartbeat
-`Akaghef-Bridge/presence/mac.json` atomically through `presence.sh`: `agents`
-lists only roles whose explicit membership is held by a live session, so an
-empty list with a fresh `heartbeat_utc` still means the device is online. The
-SessionStart hook runs the same writer after a join.
+The routing installer merges its SessionStart hooks (macOS; on Windows the
+fork's own installer manages runtime hooks) and removes the retired Bridge
+watcher LaunchAgent when one is still present. Since 2026-12-09 the layer has
+no file Bridge: `route.sh send <realm>:<team>/<role>` writes a message for
+another device into the local store of a team that the agmsg hub carries
+(`remote_binding.endpoint` in `teams/<team>/config.json`); the sync engine
+moves it, and the body starts with `[to <realm>:<team>/<role> from <device>]`
+so the other devices leave it alone. A team without a hub binding is refused
+(exit 3) instead of becoming a dead letter. `route.sh directory` lists team
+membership with the device inferred from each registration's project path.
 Do not symlink the entire installation to the
 fork: upstream storage defaults are relative to the installed script paths.
 

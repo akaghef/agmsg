@@ -23,7 +23,10 @@ class SendJournal(unittest.TestCase):
         self.env.update(HOME=str(self.root), AGMSG_STORAGE_PATH=str(self.root/'db'),
                         AGMSG_SEND_JOURNAL=str(self.root/'journal/sends.jsonl'),
                         AGMSG_CONFIG=str(self.root/'absent.json'), CODEX_THREAD_ID='native-session',
-                        AGMSG_BRIDGE_ROOT=str(self.root/'bridge'))
+                        AGMSG_DEVICE='mac')
+        # Cross-device sends require a hub-carried team; `test` is bound to a hub in this sandbox.
+        teams=self.root/'skill/teams/test'; teams.mkdir(parents=True)
+        (teams/'config.json').write_text(json.dumps({'name':'test','agents':{},'remote_binding':{'endpoint':'https://hub.example.test:8443'}}))
         self.journal = Path(self.env['AGMSG_SEND_JOURNAL'])
     def tearDown(self):
         self.tmp.cleanup()
@@ -84,8 +87,9 @@ class SendJournal(unittest.TestCase):
         self.assertEqual([r['realm'] for r in rows],['local','win'])
         self.assertTrue(all(r['kind']=='notice' and r['thread']=='discussion' for r in rows))
         self.assertTrue(all(r['source']['session_id'] is None and r['source']['pid']>0 and r['source']['cwd'] for r in rows))
-        packet=json.loads(next((self.root/'bridge/pending/mac_to_windows').glob('*.json')).read_text())
-        self.assertEqual(rows[1]['message_id'],packet['id'])
+        self.assertEqual(rows[0]['body'],'route body')
+        self.assertTrue(rows[1]['body'].startswith('[to win:test/absent from mac]\nremote body'),rows[1]['body'])
+        self.assertTrue((self.root/'db/messages.db').exists())
     @unittest.skipIf(os.name=='nt','POSIX locking test')
     def test_locked_journal_does_not_block_send(self):
         import fcntl,time

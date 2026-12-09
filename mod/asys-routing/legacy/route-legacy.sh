@@ -6,7 +6,8 @@ set -euo pipefail
 
 ACTION="${1:?Usage: route.sh send|send-packet|send-file|receipt|mark|inbox|health|wait|archive ...}"
 shift
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# Installed at scripts/agmsg-routing/legacy/; the agmsg scripts live two levels up.
+SCRIPT_DIR="${AGMSG_SCRIPTS_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
 
 parse_address() {
   local raw="$1" rest

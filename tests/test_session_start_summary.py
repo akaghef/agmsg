@@ -24,7 +24,7 @@ class SessionSummary(unittest.TestCase):
         self.project.mkdir()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(('AGMSG_', 'CODEX_', 'CLAUDE_'))}
         self.env.update(HOME=str(self.root / 'home'), CODEX_THREAD_ID='owner-native',
-                        AGMSG_STORAGE_PATH=str(self.root / 'db'), AGMSG_BRIDGE_ROOT=str(self.root / 'bridge'),
+                        AGMSG_STORAGE_PATH=str(self.root / 'db'),
                         AGMSG_SEND_JOURNAL=str(self.root / 'sends.jsonl'))
         self.hook = self.skill / 'scripts/agmsg-routing/hooks/session-start.sh'
 

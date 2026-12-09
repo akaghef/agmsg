@@ -2,7 +2,6 @@
 set +e
 BASE="$(cd "$(dirname "$0")/.." && pwd)"
 ROUTE="$BASE/route.sh"; [[ -x "$ROUTE" ]] || ROUTE="$BASE/../route.sh"
-ROOT="${AGMSG_BRIDGE_ROOT:-$HOME/Akaghef-Bridge}"
 RUNTIME="${AGMSG_RUNTIME:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in --runtime) RUNTIME="${2:-}"; shift 2;; *) shift;; esac
@@ -44,6 +43,4 @@ while IFS=$'\t' read -r team agent; do
   echo "agmsg SessionStart team=$team role=$agent"
   "$ROUTE" unread-summary "$team" "$agent" 2>/dev/null | head -20
 done <<< "$PAIRS"
-# Same device heartbeat as the watcher, so a join shows up before its next tick.
-[[ -z "${JOINED:-}" ]] || AGMSG_BRIDGE_ROOT="$ROOT" "$BASE/presence.sh" >/dev/null 2>&1
 exit 0

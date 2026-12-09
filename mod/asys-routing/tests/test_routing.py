@@ -1,13 +1,34 @@
-import hashlib, json, os, pathlib, subprocess, tempfile, unittest
+import json, os, pathlib, subprocess, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CLI = ROOT / "lib/routing.py"
+TMP = pathlib.Path(os.environ.get("AGMSG_TEST_TMP") or tempfile.mkdtemp())
 
-def run(*args, ok=True):
-    p = subprocess.run(["python3", str(CLI), *map(str,args)], text=True, capture_output=True)
+
+def run(*args, ok=True, env=None):
+    p = subprocess.run(["python3", str(CLI), *map(str, args)], text=True, capture_output=True, env=env)
     if ok and p.returncode: raise AssertionError(p.stderr)
     if not ok and p.returncode == 0: raise AssertionError("expected failure")
     return p
+
+
+def write_team(root, name, hub=True, agents=None):
+    cfg = {"name": name, "agents": agents or {}, "team_id": "t-" + name}
+    if hub: cfg["remote_binding"] = {"endpoint": "https://hub.example.test:8443", "cipher_profile": "age-v1"}
+    (root / name).mkdir(parents=True, exist_ok=True)
+    (root / name / "config.json").write_text(json.dumps(cfg))
+
+
+def fixture_teams(base):
+    teams = base / "teams"
+    write_team(teams, "a-sys", agents={
+        "director": {"registrations": [{"type": "claude-code", "project": "/Users/akaghef/dev/Akaghef-System"},
+                                       {"type": "codex", "project": "/c/Users/Akaghef/dev/Akaghef-System"}]},
+        "secretary": {"registrations": [{"type": "claude-code", "project": "/Users/akaghef/dev/M3E"}]}})
+    write_team(teams, "math", agents={"solver": {"registrations": [{"type": "codex", "project": "C:\\Users\\Akaghef\\dev\\math"}]}})
+    write_team(teams, "m3e", hub=False, agents={"worker": {"registrations": []}})
+    return teams
+
 
 class Routing(unittest.TestCase):
     def test_addresses(self):
@@ -16,107 +37,119 @@ class Routing(unittest.TestCase):
         self.assertIn('"team": "a-sys"', run("parse", "personal:akaghef-system/secretary").stdout)
         self.assertIn('"team": "a-sys"', run("parse", "local:system/worker").stdout)
         run("parse", "wat:team/agent", ok=False); run("parse", "bad", ok=False)
+
     def test_request_group_rejected(self):
         run("validate-kind", "personal", "request.work", ok=False)
         run("validate-kind", "team", "notice", ok=True)
-    def test_win_send_uses_legacy_compatible_queue_and_v2_fields(self):
-        p=subprocess.run(["bash",str(ROOT/"route.sh"),"send","win:m3e/unknown-agent","secretary","test title","request.work"],text=True,capture_output=True)
-        self.assertEqual(p.returncode,0,p.stderr)
-        packets=(pathlib.Path(os.environ["AGMSG_BRIDGE_ROOT"])/"pending/mac_to_windows").glob("*.json")
-        data=next(json.loads(packet.read_text()) for packet in packets if json.loads(packet.read_text()).get("to")=="unknown-agent")
-        self.assertEqual(data["schema"],"agmsg.message.v2"); self.assertEqual(data["realm"],"win")
-        self.assertEqual(data["team"],"m3e"); self.assertEqual(data["to"],"unknown-agent")
-    def test_legacy_inbox_personal_mac_reads_old_pending_queue(self):
-        bridge=pathlib.Path(os.environ["AGMSG_BRIDGE_ROOT"]); inbox=bridge/"pending/windows_to_mac"; inbox.mkdir(parents=True,exist_ok=True)
-        packet={"schema":"agmsg.message.v2","id":"legacy-inbox-fixture","team":"a-sys","from":"windows/worker","to":"secretary","kind":"message","thread":"","body":"fixture"}
-        (inbox/"legacy-inbox-fixture.json").write_text(json.dumps(packet))
-        p=subprocess.run(["bash",str(ROOT/"route.sh"),"inbox","personal:akaghef-system/mac"],text=True,capture_output=True,env=os.environ.copy())
-        self.assertEqual(p.returncode,0,p.stderr); self.assertIn("legacy-inbox-fixture",p.stdout)
-        (bridge/"pending/mac_to_windows").mkdir(parents=True,exist_ok=True)
-        (bridge/"pending/mac_to_windows/from-mac.json").write_text(json.dumps({**packet,"id":"legacy-windows-fixture"}))
-        p=subprocess.run(["bash",str(ROOT/"route.sh"),"inbox","personal:akaghef-system/windows"],text=True,capture_output=True,env=os.environ.copy())
-        self.assertEqual(p.returncode,0,p.stderr); self.assertIn("legacy-windows-fixture",p.stdout)
-    def test_install_seeds_before_enable_and_registers_runtime_timeout(self):
-        base=pathlib.Path(os.environ["AGMSG_BRIDGE_ROOT"]).parent/"install-test"; base.mkdir(); home=base/"home"; live=base/"live"
-        (live/"scripts/adapters").mkdir(parents=True); (live/"scripts/route.sh").write_text("old route\n")
-        bridge=pathlib.Path(os.environ["AGMSG_BRIDGE_ROOT"]); legacy_inbox=bridge/"pending/windows_to_mac"; legacy_inbox.mkdir(parents=True,exist_ok=True)
-        seeded_packet={"schema":"agmsg.message.v2","id":"installed-layout-seed","team":"a-sys","from":"windows/worker","to":"secretary","kind":"message","thread":"","body":"installed fixture"}
-        (legacy_inbox/"installed-layout-seed.json").write_text(json.dumps(seeded_packet))
-        stale={"matcher":"","hooks":[{"type":"command","command":str(live/"scripts/agmsg-routing/hooks/session-start.sh")+" --runtime claude-code","timeout":5}]}
-        other={"matcher":"","hooks":[{"type":"command","command":"other-hook"}]}
-        claude=base/"claude/settings.json"; claude.parent.mkdir(); claude.write_text(json.dumps({"preserved":True,"hooks":{"SessionStart":[stale,other,stale]}}))
-        codex=base/"codex/hooks.json"; codex.parent.mkdir(); codex.write_text(json.dumps({"preserved":True,"hooks":{"SessionStart":[]}}))
-        env=os.environ.copy(); env.update({"HOME":str(home),"AGMSG_LIVE_ROOT":str(live),"CLAUDE_SETTINGS":str(claude),"CODEX_HOOKS":str(codex)})
-        p=subprocess.run(["bash",str(ROOT/"install.sh")],text=True,capture_output=True,env=env)
-        self.assertEqual(p.returncode,0,p.stderr); self.assertLess(p.stdout.index("seeded="),p.stdout.index("launchctl bootstrap"))
-        installed_route=live/"scripts/route.sh"
-        legacy=subprocess.run(["bash",str(installed_route),"inbox","personal:akaghef-system/mac"],text=True,capture_output=True,env=env)
-        self.assertEqual(legacy.returncode,0,legacy.stderr); self.assertIn("installed-layout-seed",legacy.stdout)
-        received=subprocess.run(["bash",str(installed_route),"receive","list"],text=True,capture_output=True,env=env)
-        self.assertEqual(received.returncode,0,received.stderr); self.assertIn("installed-layout-seed",received.stdout)
-        self.assertIn("seeded=0",subprocess.run(["bash",str(installed_route),"watcher","--seed"],text=True,capture_output=True,env=env,check=True).stdout)
-        self.assertIn("created=0",subprocess.run(["bash",str(installed_route),"watcher"],text=True,capture_output=True,env=env,check=True).stdout)
-        backups=list(live.glob(".akaghef-backup-*")); self.assertEqual(len(backups),1)
-        for file, runtime in ((claude,"claude-code"),(codex,"codex")):
-            data=json.loads(file.read_text()); self.assertTrue(data["preserved"])
-            entries=data["hooks"]["SessionStart"]
-            routing=[h for e in entries for h in e["hooks"] if "agmsg-routing/hooks/session-start.sh" in h["command"]]
-            self.assertEqual(len(routing),1); self.assertIn(runtime,routing[0]["command"]); self.assertEqual(routing[0]["timeout"],10)
-        self.assertIn("other-hook",claude.read_text())
-        hook_script=live/"scripts/agmsg-routing/hooks/session-start.sh"; cwd=base/"unmapped"; cwd.mkdir()
-        hook_env=env.copy(); hook_env.pop("AGMSG_AGENT_ID",None); hook_env["AGMSG_BRIDGE_ROOT"]=str(pathlib.Path(os.environ["AGMSG_BRIDGE_ROOT"])); hook_env["AGMSG_STATE_DIR"]=str(pathlib.Path(os.environ["AGMSG_STATE_DIR"]))
-        presence_file=bridge/"presence/mac.json"
-        before_presence=presence_file.read_bytes() if presence_file.exists() else None
-        hook_result=subprocess.run(["bash",str(hook_script),"--runtime","codex"],cwd=cwd,env=hook_env,text=True,capture_output=True,check=True)
+        run("validate-kind", "win", "request.work", ok=True)
+
+    def test_device_resolution(self):
+        env = os.environ.copy(); env["AGMSG_DEVICE"] = "dell"
+        self.assertEqual(run("device", env=env).stdout.strip(), "win")
+        live = TMP / "device-live"; live.mkdir(exist_ok=True); (live / "device").write_text("mini\n")
+        env = os.environ.copy(); env.pop("AGMSG_DEVICE", None); env["AGMSG_LIVE_ROOT"] = str(live)
+        self.assertEqual(run("device", env=env).stdout.strip(), "mini")
+        env.pop("AGMSG_LIVE_ROOT"); env["AGMSG_LIVE_ROOT"] = str(TMP / "no-such-live")
+        self.assertIn(run("device", env=env).stdout.strip(), {"mac", "win", "mini"})
+
+    def test_hub_team_gate_and_directory(self):
+        teams = fixture_teams(TMP / "fx1")
+        env = os.environ.copy(); env["AGMSG_TEAMS_DIR"] = str(teams)
+        data = json.loads(run("hub-team", "a-sys", env=env).stdout)
+        self.assertEqual(data["endpoint"], "https://hub.example.test:8443"); self.assertIn("director", data["members"])
+        p = run("hub-team", "engineering", ok=False, env=env)
+        self.assertEqual(p.returncode, 3); self.assertIn("a-sys", p.stderr); self.assertIn("math", p.stderr); self.assertNotIn("m3e", p.stderr.split("carries here:")[1])
+        p = run("hub-team", "m3e", ok=False, env=env); self.assertIn("not carried", p.stderr)
+        rows = [l.split("\t") for l in run("directory", env=env).stdout.splitlines()]
+        director = next(r for r in rows if r[2] == "director")
+        self.assertEqual(director[:2], ["a-sys", "hub"]); self.assertEqual(director[3], "claude-code,codex"); self.assertEqual(director[4], "mac,win")
+        self.assertEqual(next(r for r in rows if r[2] == "solver")[4], "win")
+        self.assertEqual(next(r for r in rows if r[0] == "m3e")[1], "local-only")
+        self.assertEqual(run("header", "win", "a-sys", "director", "mac").stdout.strip(), "[to win:a-sys/director from mac]")
+
+    def test_bridge_commands_are_retired(self):
+        for cmd in ("receive", "watcher", "presence"):
+            p = run(cmd, "list", ok=False); self.assertEqual(p.returncode, 2); self.assertIn("retired", p.stderr)
+        p = subprocess.run(["bash", str(ROOT / "adapters/bridge.sh"), "inbox", "mac"], text=True, capture_output=True)
+        self.assertEqual(p.returncode, 2); self.assertIn("retired", p.stderr)
+
+    def test_install_then_send_over_hub(self):
+        base = TMP / "install-test"; base.mkdir(); home = base / "home"; live = base / "live"
+        (live / "scripts/adapters").mkdir(parents=True); (live / "scripts/route.sh").write_text("old route\n")
+        (live / "scripts/agmsg-routing/legacy").mkdir(parents=True)
+        (live / "scripts/agmsg-routing/watcher.sh").write_text("old watcher\n")
+        (live / "scripts/agmsg-routing/legacy/send.sh").symlink_to("../../send.sh")
+        capture = base / "send-capture"
+        fake_send = live / "scripts/send.sh"
+        fake_send.write_text('#!/usr/bin/env bash\nset -e\nmkdir -p "$AGMSG_TEST_CAPTURE"\nprintf "%s\\n" "$1" "$2" "$3" "${5:-}" > "$AGMSG_TEST_CAPTURE/args"\nprintf "%s" "$4" > "$AGMSG_TEST_CAPTURE/body"\nenv | grep "^AGMSG_SEND_" | sort > "$AGMSG_TEST_CAPTURE/env"\necho "Sent to $3 in team $1"\n')
+        fake_send.chmod(0o755)
+        plist = home / "Library/LaunchAgents/org.akaghef.agmsg-bridge-watcher.plist"; plist.parent.mkdir(parents=True); plist.write_text("<plist/>\n")
+        stale = {"matcher": "", "hooks": [{"type": "command", "command": str(live / "scripts/agmsg-routing/hooks/session-start.sh") + " --runtime claude-code", "timeout": 5}]}
+        other = {"matcher": "", "hooks": [{"type": "command", "command": "other-hook"}]}
+        claude = base / "claude/settings.json"; claude.parent.mkdir(); claude.write_text(json.dumps({"preserved": True, "hooks": {"SessionStart": [stale, other, stale]}}))
+        codex = base / "codex/hooks.json"; codex.parent.mkdir(); codex.write_text(json.dumps({"preserved": True, "hooks": {"SessionStart": []}}))
+        env = os.environ.copy(); env.update({"HOME": str(home), "AGMSG_LIVE_ROOT": str(live), "CLAUDE_SETTINGS": str(claude), "CODEX_HOOKS": str(codex)})
+        p = subprocess.run(["bash", str(ROOT / "install.sh")], text=True, capture_output=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("seeded=", p.stdout); self.assertNotIn("launchctl bootstrap", p.stdout); self.assertIn("transport=hub", p.stdout)
+        self.assertFalse(plist.exists()); self.assertFalse((live / "scripts/agmsg-routing/watcher.sh").exists())
+        self.assertFalse((live / "scripts/agmsg-routing/legacy/send.sh").exists())
+        backups = list(live.glob(".akaghef-backup-*")); self.assertEqual(len(backups), 1)
+        self.assertTrue((backups[0] / "org.akaghef.agmsg-bridge-watcher.plist").exists())
+        for file, runtime in ((claude, "claude-code"), (codex, "codex")):
+            data = json.loads(file.read_text()); self.assertTrue(data["preserved"])
+            routing = [h for e in data["hooks"]["SessionStart"] for h in e["hooks"] if "agmsg-routing/hooks/session-start.sh" in h["command"]]
+            self.assertEqual(len(routing), 1); self.assertIn(runtime, routing[0]["command"]); self.assertEqual(routing[0]["timeout"], 10)
+        self.assertIn("other-hook", claude.read_text())
+        route = live / "scripts/route.sh"
+        teams = fixture_teams(base)
+        senv = env.copy(); senv.update({"AGMSG_TEAMS_DIR": str(teams), "AGMSG_DEVICE": "mac", "AGMSG_TEST_CAPTURE": str(capture)})
+        def send(*args, ok=True):
+            r = subprocess.run(["bash", str(route), "send", *args], text=True, capture_output=True, env=senv)
+            if ok: self.assertEqual(r.returncode, 0, r.stderr)
+            else: self.assertNotEqual(r.returncode, 0)
+            return r
+        r = send("win:a-sys/director", "secretary", "hello\nsecond line")
+        self.assertIn("transport=hub", r.stdout); self.assertIn("realm=win", r.stdout)
+        self.assertEqual((capture / "args").read_text().splitlines(), ["a-sys", "secretary", "director", "--force"])
+        self.assertEqual((capture / "body").read_text(), "[to win:a-sys/director from mac]\nhello\nsecond line")
+        self.assertIn("AGMSG_SEND_REALM=win", (capture / "env").read_text()); self.assertIn("AGMSG_SEND_KIND=message", (capture / "env").read_text())
+        send("win:akaghef-system/director", "secretary", "alias", "request.work")
+        self.assertEqual((capture / "args").read_text().splitlines()[0], "a-sys"); self.assertIn("AGMSG_SEND_KIND=request.work", (capture / "env").read_text())
+        (capture / "args").unlink()
+        r = send("win:engineering/director", "secretary", "dead letter", ok=False)
+        self.assertEqual(r.returncode, 3); self.assertIn("not carried", r.stderr); self.assertIn("a-sys", r.stderr); self.assertFalse((capture / "args").exists())
+        send("a-sys/director", "secretary", "local body")
+        self.assertEqual((capture / "body").read_text(), "local body"); self.assertIn("AGMSG_SEND_REALM=local", (capture / "env").read_text())
+        send("mac:a-sys/director", "secretary", "same device")
+        self.assertEqual((capture / "body").read_text(), "same device")
+        send("personal:a-sys/all", "secretary", "req", "request.work", ok=False)
+        r = send("personal:a-sys/all", "secretary", "notice body", "notice")
+        self.assertEqual((capture / "body").read_text(), "[to personal:a-sys/all from mac]\nnotice body")
+        r = subprocess.run(["bash", str(route), "receive", "list"], text=True, capture_output=True, env=senv)
+        self.assertEqual(r.returncode, 2); self.assertIn("retired", r.stderr)
+        r = subprocess.run(["bash", str(route), "inbox", "personal:akaghef-system/mac"], text=True, capture_output=True, env=senv)
+        self.assertEqual(r.returncode, 2); self.assertIn("retired", r.stderr)
+        self.assertEqual(subprocess.run(["bash", str(route), "device"], text=True, capture_output=True, env=senv).stdout.strip(), "mac")
+        hook_script = live / "scripts/agmsg-routing/hooks/session-start.sh"; cwd = base / "unmapped"; cwd.mkdir()
+        hook_env = senv.copy(); hook_env.pop("AGMSG_AGENT_ID", None)
+        hook_result = subprocess.run(["bash", str(hook_script), "--runtime", "codex"], cwd=cwd, env=hook_env, text=True, capture_output=True, check=True)
         self.assertEqual(hook_result.stdout, "")
-        self.assertEqual(presence_file.read_bytes() if presence_file.exists() else None, before_presence)
-        storage=live/"scripts/lib/storage.sh"; storage.parent.mkdir(parents=True,exist_ok=True)
+        self.assertFalse(list(home.rglob("presence")))
+        storage = live / "scripts/lib/storage.sh"; storage.parent.mkdir(parents=True, exist_ok=True)
         storage.write_text('agmsg_storage_load(){ :; }\nstorage_list_unread(){ printf "%s|%s" "$1" "$2" > "$AGMSG_TEST_STORAGE_CAPTURE"; }\n')
-        capture=base/"storage-args.txt"; hook_env["AGMSG_TEST_STORAGE_CAPTURE"]=str(capture)
-        summary=subprocess.run(["bash",str(live/"scripts/route.sh"),"unread-summary","triage",""] ,cwd=cwd,env=hook_env,text=True,capture_output=True)
-        self.assertEqual(summary.returncode,0,summary.stderr); self.assertTrue(capture.exists(),summary.stderr)
-        self.assertEqual(capture.read_text(),"triage|triage")
-    def test_triage_receive_attachments_and_mark(self):
-        bridge = pathlib.Path(os.environ["AGMSG_BRIDGE_ROOT"])
-        (bridge/"inbox/mac").mkdir(parents=True); (bridge/"inbox/mac/triage").mkdir()
-        msg="m1"; content=b"hello"; att=bridge/"inbox/mac/a.txt"; att.write_bytes(content)
-        packet={"schema":"agmsg.message.v2","id":msg,"team":"unknown","to":"missing","from":"win/worker","kind":"message","body":"hi","attachments":[{"path":"inbox/mac/a.txt","sha256":hashlib.sha256(content).hexdigest()}]}
-        f=bridge/"inbox/mac/m1.json"; f.write_text(json.dumps(packet))
-        self.assertIn("triage", run("receive", "list").stdout)
-        run("receive", "open", msg)
-        self.assertIn("verified", run("receive", "verify", msg).stdout)
-        run("receive", "mark", msg)
-        packet["attachments"][0]["sha256"]="0"*64; f.write_text(json.dumps(packet))
-        run("receive", "verify", msg, ok=False)
-        self.assertTrue(f.exists())
-    def test_watcher_idempotent_and_presence_stale(self):
-        bridge=pathlib.Path(os.environ["AGMSG_BRIDGE_ROOT"]); legacy=bridge/"pending/windows_to_mac"; legacy.mkdir(parents=True,exist_ok=True)
-        (legacy/"w.json").write_text(json.dumps({"schema":"agmsg.message.v2","id":"w","team":"a-sys","from":"win/worker","to":"secretary","kind":"message","body":"x"}))
-        seeded=run("watcher","--seed").stdout
-        self.assertRegex(seeded,r"seeded=[1-9]"); self.assertIn("created=0",run("watcher").stdout)
-        (legacy/"new-after-seed.json").write_text(json.dumps({"schema":"agmsg.message.v2","id":"new-after-seed","team":"a-sys","from":"win/worker","to":"secretary","kind":"message","body":"x"}))
-        self.assertIn("created=1",run("watcher").stdout); self.assertIn("created=0",run("watcher").stdout)
-        run("presence", "write", "", "a-sys", "codex")
-        data=json.loads((bridge/"presence/mac.json").read_text()); data["heartbeat_utc"]="2000-01-01T00:00:00Z"
-        self.assertEqual(data["agents"],[]); self.assertEqual(data["runtime"],"codex")
-        (bridge/"presence/mac.json").write_text(json.dumps(data))
-        self.assertIn("absent",run("directory").stdout)
-    def test_watcher_refreshes_presence_with_live_roles_only(self):
-        bridge=pathlib.Path(os.environ["AGMSG_BRIDGE_ROOT"]); skill=bridge.parent/"skill"; rundir=skill/"run"; rundir.mkdir(parents=True)
-        (skill/"scripts").mkdir(); (skill/"scripts/lib").symlink_to(ROOT.parents[1]/"scripts/lib")
-        exited=subprocess.Popen(["true"]); exited.wait()
-        roles={("a-sys","director","claude-code",f"live-sid.{os.getpid()}"),("a-sys","worker","claude-code",f"dead-sid.{exited.pid}"),("m3e","director","claude-code",f"live-sid.{os.getpid()}")}
-        for team,agent,runtime,owner in roles:
-            (rundir/f"actas.{team}__{agent}.session").write_text(owner+"\n")
-            (rundir/f"role-active.{team}__{agent}").write_text(f"session=s\nowner={owner}\nproject=/p\ntype={runtime}\nteam={team}\nagent={agent}\n")
-        env=os.environ.copy(); env["AGMSG_SKILL_DIR"]=str(skill)
-        p=subprocess.run(["bash",str(ROOT/"watcher.sh")],text=True,capture_output=True,env=env)
-        self.assertEqual(p.returncode,0,p.stderr); self.assertIn("created=",p.stdout)
-        data=json.loads((bridge/"presence/mac.json").read_text())
-        self.assertEqual(data["device"],"mac"); self.assertEqual(data["agents"],["director"])
-        self.assertEqual(sorted(data["teams"]),["a-sys","m3e"]); self.assertEqual(data["runtime"],"claude-code")
-        self.assertRegex(data["heartbeat_utc"],r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
-        self.assertEqual([f.name for f in (bridge/"presence").iterdir()],["mac.json"])
-        self.assertIn("present",run("directory").stdout)
+        cap = base / "storage-args.txt"; hook_env["AGMSG_TEST_STORAGE_CAPTURE"] = str(cap)
+        summary = subprocess.run(["bash", str(route), "unread-summary", "triage", ""], cwd=cwd, env=hook_env, text=True, capture_output=True)
+        self.assertEqual(summary.returncode, 0, summary.stderr); self.assertEqual(cap.read_text(), "triage|triage")
+
+    def test_install_on_windows_skips_hooks(self):
+        base = TMP / "win-install"; base.mkdir(); live = base / "live"; (live / "scripts").mkdir(parents=True)
+        fake_bin = base / "bin"; fake_bin.mkdir(); (fake_bin / "uname").write_text("#!/usr/bin/env bash\necho MINGW64_NT-10.0\n"); (fake_bin / "uname").chmod(0o755)
+        claude = base / "claude/settings.json"
+        env = os.environ.copy(); env.update({"HOME": str(base / "home"), "AGMSG_LIVE_ROOT": str(live), "CLAUDE_SETTINGS": str(claude), "CODEX_HOOKS": str(base / "codex/hooks.json"), "PATH": str(fake_bin) + os.pathsep + env["PATH"]})
+        p = subprocess.run(["bash", str(ROOT / "install.sh")], text=True, capture_output=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr); self.assertIn("platform=win", p.stdout); self.assertIn("hooks: skipped", p.stdout)
+        self.assertFalse(claude.exists()); self.assertTrue((live / "scripts/route.sh").exists()); self.assertTrue((live / "scripts/agmsg-routing/lib/routing.py").exists())
+
 
 if __name__ == "__main__": unittest.main(verbosity=2)
