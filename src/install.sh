@@ -146,11 +146,11 @@ esac
 [[ -f "$LIVE/.agmsg" ]] || { echo "Existing agmsg install is required for --update." >&2; exit 2; }
 BACKUP="${XDG_STATE_HOME:-$HOME/.local/state}/akaghef-system/agmsg-migration/$(date -u +%Y%m%dT%H%M%SZ)-$$"
 mkdir -p "$BACKUP"
-# Git for Windows has no zip; tar is on every platform.
-if command -v zip >/dev/null 2>&1; then
-  (cd "$LIVE" && zip -qry "$BACKUP/code.zip" scripts templates agents plugins SKILL.md VERSION uninstall.sh)
+# Git for Windows may lack zip or carry one without -y; tar is on every platform.
+if command -v zip >/dev/null 2>&1 && (cd "$LIVE" && zip -qry "$BACKUP/code.zip" scripts templates agents plugins SKILL.md VERSION uninstall.sh 2>/dev/null); then
   echo "code backup: $BACKUP/code.zip"
 else
+  rm -f "$BACKUP/code.zip"
   (cd "$LIVE" && tar -czf "$BACKUP/code.tgz" scripts templates agents plugins SKILL.md VERSION uninstall.sh)
   echo "code backup: $BACKUP/code.tgz"
 fi

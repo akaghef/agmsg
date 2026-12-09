@@ -16,7 +16,7 @@ echo "mode=$([[ $DRY == 1 ]] && echo dry-run || echo install) platform=$PLATFORM
 echo "live=$LIVE backup=$BACKUP"
 printf 'copy: %s\n' "${paths[@]}"
 if [[ $PLATFORM == win ]]; then echo "hooks: skipped on Windows (the fork installer manages runtime hooks there)"; else echo "merge hooks: $CLAUDE ; $CODEX (backup each existing file first)"; fi
-echo "retire Bridge watcher: $PLIST (unload and remove when present)"
+[[ $PLATFORM != mac ]] || echo "retire Bridge watcher: $PLIST (unload and remove when present)"
 [[ $DRY == 1 ]] && exit 0
 [[ -d "$LIVE" ]] || { echo "live agmsg install missing: $LIVE" >&2; exit 2; }
 mkdir -p "$BACKUP"
